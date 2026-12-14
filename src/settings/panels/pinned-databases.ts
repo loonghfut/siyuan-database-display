@@ -71,7 +71,8 @@ export function addPinnedDatabasesPanel(addPanel: AddPanel, text: SettingsPanelT
                 event,
                 pinned: [],
                 // 已添加完整数据库的不再列出；仅添加了某视图的库仍可列出以添加其他视图
-                exclude: databases.filter(database => !database.viewID).map(database => database.avID),
+                includeViews: true,
+                exclude: databases.map(database => database.viewID ? `${database.avID}:${database.viewID}` : database.avID),
                 text: {
                     placeholder: t("slash.pickerPlaceholder"),
                     searchAll: t("slash.searchAll"),

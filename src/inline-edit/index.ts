@@ -117,6 +117,6 @@ export function enableInlineEdit(options: InlineEditOptions) {
  * 关闭当前打开的编辑弹窗，并清理残留的关闭动画节点。
  * 供插件卸载（onunload）时调用，避免弹窗泄漏。
  */
-export function closeInlineEdit(): void {
-    clearInlineEditPanels();
+export function closeInlineEdit(notebookId?: string): void {
+    clearInlineEditPanels(notebookId);
 }

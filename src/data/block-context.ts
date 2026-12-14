@@ -1,10 +1,19 @@
 import { fetchSyncPost, IWebSocketData } from "siyuan";
 
-export function getVisibleAttributeBlockParents(): Map<string, HTMLElement[]> {
+/** WS 目标可能包含行或单元格 ID。只有已从块元素或添加操作确认的 ID 才允许缺少绑定标记。 */
+export function getVisibleAttributeBlockParents(
+    targetBlockIds?: ReadonlySet<string>,
+    trustedBlockIds?: ReadonlySet<string>
+): Map<string, HTMLElement[]> {
     const parentsByBlockId = new Map<string, HTMLElement[]>();
-    document.querySelectorAll<HTMLElement>("[custom-avs][data-node-id]").forEach(element => {
+    const selector = trustedBlockIds?.size ? "[data-node-id]" : "[custom-avs][data-node-id]";
+    document.querySelectorAll<HTMLElement>(selector).forEach(element => {
         const blockId = element.dataset.nodeId;
-        if (!blockId) return;
+        if (!blockId || element.classList.contains("protyle-title")) return;
+        if (!trustedBlockIds?.has(blockId)) {
+            if (targetBlockIds && !targetBlockIds.has(blockId)) return;
+            if (!element.hasAttribute("custom-avs")) return;
+        }
         const parents = parentsByBlockId.get(blockId);
         if (parents) {
             parents.push(element);
@@ -32,7 +41,9 @@ export async function resolveDocumentId(blockId: string): Promise<string> {
     return response.data[0]?.root_id || blockId;
 }
 
-export function getCurrentDocumentId(detail: unknown): string {
-    const eventDetail = detail as { protyle?: { block?: { id?: string } } };
-    return eventDetail?.protyle?.block?.id || "";
+export async function getCurrentDocumentId(detail: unknown): Promise<string> {
+    const eventDetail = detail as { protyle?: { block?: { id?: string; rootID?: string } } };
+    const block = eventDetail?.protyle?.block;
+    // 聚焦子块时 id 可能是子块 ID。优先使用宿主给出的文档 ID，避免依赖 SQL 索引。
+    return block?.rootID || resolveDocumentId(block?.id || "");
 }

@@ -36,6 +36,54 @@ describe("AttributeViewRepository", () => {
         removeStub();
     });
 
+    it("自动刷新传入模板刷新标记，兼容空列表和空表项", async () => {
+        const request = vi.fn().mockResolvedValueOnce({ code: 0, data: null })
+            .mockResolvedValueOnce({ code: 0, data: [null, emptyTable("av1")] });
+        installStub(request);
+        expect(await repo.getKeys("block-1")).toEqual([]);
+        expect(request).toHaveBeenCalledWith("/api/av/getAttributeViewKeys", { id: "block-1", automaticRefresh: true });
+        expect(await repo.getKeys("block-2")).toEqual([emptyTable("av1")]);
+    });
+
+    it("锁定后旧请求不能覆盖重新打开的缓存或反向索引", async () => {
+        let finish!: (result: Awaited<ReturnType<StubHandler>>) => void;
+        const old = new Promise<Awaited<ReturnType<StubHandler>>>(resolve => { finish = resolve; });
+        const request = vi.fn().mockReturnValueOnce(old)
+            .mockResolvedValue({ code: 0, data: [emptyTable("new")] });
+        installStub(request);
+        const pending = repo.getKeys("block-1");
+        repo.clear();
+        expect(await repo.getKeys("block-1")).toEqual([emptyTable("new")]);
+        finish({ code: 0, msg: "", data: [emptyTable("old")] });
+        await pending;
+        expect(await repo.getKeys("block-1")).toEqual([emptyTable("new")]);
+        expect(request).toHaveBeenCalledTimes(2);
+        repo.invalidateAttributeView("new");
+        await repo.getKeys("block-1");
+        expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it("关闭笔记本后清除行 ID 和列定义", async () => {
+        let locked = false;
+        installStub(async url => url.endsWith("getAttributeViewKeysByAvID")
+            ? makeOkResponse(locked ? null : [{ id: "key", name: "备注" }])
+            : makeOkResponse(locked ? {} : { block: "row" }));
+        expect(await repo.getFields("av")).toHaveLength(1);
+        expect(await repo.getItemId("av", "block")).toBe("row");
+        locked = true;
+        repo.clear();
+        expect(await repo.getFields("av")).toEqual([]);
+        expect(await repo.getItemId("av", "block")).toBeUndefined();
+    });
+
+    it("更改选项颜色时保留列选项描述", async () => {
+        const request = vi.fn().mockResolvedValue({ code: 0 });
+        installStub(request);
+        await repo.updateSelectOptionColor("av", "key", "已完成", "1", "3", "已通过验收");
+        expect(request.mock.calls[0][1].transactions[0].doOperations[0].data)
+            .toMatchObject({ newDesc: "已通过验收", newColor: "3" });
+    });
+
     // ── getKeys 缓存基础行为 ────────────────────────────────────────
 
     describe("getKeys — 缓存命中", () => {

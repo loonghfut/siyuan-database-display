@@ -72,6 +72,9 @@ export interface BlockReference {
     id?: string;
     content?: string;
     icon?: string;
+    /** 格式 16 使用 Kramdown，格式 15 的 inline-ast 由内核转换为 richBlockDOM。 */
+    rich?: AttributeViewTextRich;
+    richBlockDOM?: string;
 }
 
 export interface AssetReference {
@@ -148,8 +151,8 @@ export interface AttributeViewValue {
     id?: string;
     isDetached?: boolean;
     text?: AttributeViewTextValue;
-    number?: { content?: number };
-    date?: { content?: number; content2?: number; hasEndDate?: boolean; isNotTime?: boolean };
+    number?: { content?: number; isNotEmpty?: boolean };
+    date?: { content?: number; content2?: number; hasEndDate?: boolean; isNotTime?: boolean; isNotEmpty?: boolean; isNotEmpty2?: boolean };
     checkbox?: { checked?: boolean };
     url?: { content?: string };
     email?: { content?: string };
@@ -219,10 +222,12 @@ export interface DisplayItem {
     /** 目标块图标（unicode 码点串或资源路径），用于 relation/block 字段 */
     icon?: string;
     /**
-     * 文本字段的富文本 Kramdown 源。存在时展示层渲染成与思源单元格一致的
+     * 文本字段、主键或关联条目的富文本 Kramdown 源。存在时展示层渲染成与思源单元格一致的
      * 富文本预览（此时 text 是它的纯文本投影，仅供 aria-label / 截断判定 / 复制使用）。
      */
     richText?: string;
+    /** 只读主键预览，必须净化后再渲染。 */
+    richBlockDOM?: string;
 }
 
 export type AttributeViewWriteValue =

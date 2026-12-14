@@ -24,6 +24,7 @@ export const ICONS = {
 
 // 当前打开的编辑弹窗面板及其清理函数（模块级单例）
 let openPanel: HTMLElement | null = null;
+let openPanelNotebook: string | undefined;
 let openPanelCleanup: (() => void) | null = null;
 
 // 当前打开的选项调色板浮层
@@ -52,6 +53,7 @@ function retainPopoverFor(panel: HTMLElement, anchor: HTMLElement | null | undef
 
 export function setOpenPanel(panel: HTMLElement | null, anchor?: HTMLElement): void {
     openPanel = panel;
+    openPanelNotebook = anchor?.closest<HTMLElement>("[data-notebook-id]")?.dataset.notebookId;
     if (panel) retainPopoverFor(panel, anchor);
 }
 
@@ -84,8 +86,8 @@ export function closeOpenPanel(): void {
 }
 
 /** 关闭所有编辑弹窗并清理残留的关闭动画节点，供插件卸载（onunload）时调用。 */
-export function clearInlineEditPanels(): void {
-    closeOpenPanel();
+export function clearInlineEditPanels(notebookId?: string): void {
+    if (!notebookId || !openPanelNotebook || notebookId === openPanelNotebook) closeOpenPanel();
     document.querySelectorAll('.inline-edit-panel--closing').forEach(element => element.remove());
 }
 

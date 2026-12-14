@@ -142,7 +142,12 @@ export default class DatabaseDisplay extends Plugin {
 
     private handleWebsocketMessage(event: MessageEvent): void {
         try {
-            const signal = parseAttributeViewUpdateSignal(JSON.parse(event.data));
+            const message = JSON.parse(event.data);
+            if (message?.cmd === "closeBox" || message?.cmd === "removeBox") {
+                this.controller.handleNotebookClosed(message.data?.box);
+                return;
+            }
+            const signal = parseAttributeViewUpdateSignal(message);
             if (signal) this.controller.handleAttributeViewUpdate(signal);
         } catch {
             // Ignore non-JSON websocket traffic.

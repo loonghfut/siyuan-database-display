@@ -12,13 +12,17 @@ import {
 } from "./constants";
 import { getAVRichTextLute } from "./lute";
 import { sanitizeAVRichTextInlineStyle } from "./inline-style";
-import { cleanAVRichTextBlockDOMStructure } from "./sanitize";
+import { cleanAVRichTextBlockDOMStructure, sanitizeAVRichTextBlockDOM, sanitizeInlineImages } from "./sanitize";
 import { getAVRichTextBlockDOM } from "./serialize";
 import { getAVRichTextSafeURL } from "./text-safety";
 
 /** 预览结果按 Kramdown 源串缓存，上限 256 条，超出时淘汰最久未使用的一条。 */
 const previewCache = new Map<string, string>();
 const PREVIEW_CACHE_LIMIT = 256;
+
+export function clearRichTextPreviewCache(): void {
+    previewCache.clear();
+}
 
 /** 去掉预览里不该出现的编辑态结构（代码块语言菜单等 .protyle-action）。 */
 function getAVRichTextPreviewBlockDOM(blockDOM: string): string {
@@ -42,6 +46,7 @@ function prepareAVRichTextPreviewHTML(html: string): string {
     template.innerHTML = purify
         ? purify.sanitize(html, AV_RICH_TEXT_PREVIEW_SANITIZE_OPTIONS)
         : escapeHtml(html);
+    sanitizeInlineImages(template.content, true);
     template.content.querySelectorAll<HTMLElement>(AV_RICH_TEXT_PREVIEW_TEXT_ONLY_TAGS.join(","))
         .forEach(element => {
             // BlockDOM2HTML 用 sup 输出备注内容；这里只保留文本，避免备注伪造可交互标记
@@ -104,27 +109,28 @@ function prepareAVRichTextPreviewHTML(html: string): string {
 }
 
 /**
- * 库里的 Kramdown → 只读预览 HTML。
+ * 将 Kramdown 或旧版主键的 BlockDOM 转为只读预览 HTML。
  * 结果可直接 innerHTML 注入；公式与代码高亮需要随后调用 renderAVRichTextElements。
- * 生成失败时降级为转义后的原文，保证不丢内容也不引入 HTML。
+ * 转换失败时仅 Kramdown 可回显源文本，BlockDOM 交给调用方回退到纯文本投影。
  */
-export function getAVRichTextPreviewHTML(markdown: string): string {
-    if (!markdown) {
+export function getAVRichTextPreviewHTML(source: string, format: "kramdown" | "blockDOM" = "kramdown"): string {
+    if (!source) {
         return "";
     }
-    const cached = previewCache.get(markdown);
+    const cacheKey = `${format}:${source}`;
+    const cached = previewCache.get(cacheKey);
     if (typeof cached === "string") {
         // 命中即重新插入，把 Map 的插入顺序维护成 LRU
-        previewCache.delete(markdown);
-        previewCache.set(markdown, cached);
+        previewCache.delete(cacheKey);
+        previewCache.set(cacheKey, cached);
         return cached;
     }
     try {
         const lute = getAVRichTextLute();
-        const blockDOM = getAVRichTextBlockDOM(markdown);
+        const blockDOM = format === "blockDOM" ? sanitizeAVRichTextBlockDOM(source) : getAVRichTextBlockDOM(source);
         const previewBlockDOM = getAVRichTextPreviewBlockDOM(blockDOM);
         const html = previewBlockDOM ? prepareAVRichTextPreviewHTML(lute.BlockDOM2HTML(previewBlockDOM)) : "";
-        previewCache.set(markdown, html);
+        previewCache.set(cacheKey, html);
         if (previewCache.size > PREVIEW_CACHE_LIMIT) {
             const oldestKey = previewCache.keys().next().value;
             if (oldestKey !== undefined) {
@@ -134,7 +140,7 @@ export function getAVRichTextPreviewHTML(markdown: string): string {
         return html;
     } catch (error) {
         console.error("[DatabaseDisplay] Failed to render rich text preview", error);
-        return escapeHtml(markdown);
+        return format === "blockDOM" ? "" : escapeHtml(source);
     }
 }
 

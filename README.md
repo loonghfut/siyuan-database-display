@@ -14,6 +14,12 @@ Database attribute display in document blocks, list blocks, super blocks, backli
 
 ## ✨ Features
 
+### SiYuan 3.9 compatibility
+
+- Primary keys and related entries show rich text previews. Editing a text field preserves its existing inline images.
+- Search for a view by name in pinned database settings and press Enter to select the matching view. Field rules still apply to the entire database.
+- Closing or locking a notebook clears cached attributes and closes its editing panels. Save any pending edits before locking.
+
 ### 📊 Database Field Display
 - **Comprehensive Support**: Supports 99% of block types for database attribute display
 - **Multi-field Types**: Supports multiple select, number, date, text, asset, checkbox, phone, URL, email, location and other field types

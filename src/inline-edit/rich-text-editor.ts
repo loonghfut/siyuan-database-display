@@ -39,9 +39,7 @@ import { mountProtyleLiteFragment, type ProtyleLiteFragment } from "./protyle-li
 import { isMobile, setPanelPosition } from "./rich-text-editor-position";
 
 /**
- * 斜杠菜单里允许出现的条目。数据库字段只支持段落/标题/列表/引用/代码块/公式块，
- * 其余（图片、资源、模板、小组件、表格、超级块…）插进去也会在保存净化时被整块删掉，
- * 与其让用户丢内容，不如一开始就不给。与原生 richTextEditor.ts:20-46 同一份清单。
+ * 仅提供数据库富文本支持的块和行内格式。保留已有的行内图片，编辑器不提供上传命令。
  */
 const SAFE_SLASH_IDS = new Set([
     "ref",

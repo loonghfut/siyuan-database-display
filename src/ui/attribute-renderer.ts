@@ -96,14 +96,13 @@ export class AttributeRenderer {
         if (items.length === 0 && !existing) return;
         const container = existing || document.createElement("div");
         this.protectTransientContainer(container);
-        if (existing && this.signatures.get(container) === signature) {
+        if (existing && this.signatures.get(container) === signature &&
+            (items.length === 0 || container.childElementCount > 0)) {
             // The block can be rebuilt while the injected container survives.
             // Restore cached CSS values without forcing another layout read.
             this.syncListSpace(container, false);
             return;
         }
-        this.signatures.set(container, signature);
-
         // 列表模式追加位置修饰类：配合 CSS 显示在块上方或下方并纵向排列；
         // 文档块（标题）不参与列表模式；无内容的容器也不参与（避免预留空白条）
         const listPositionClass = effectiveLayout === "above"
@@ -146,6 +145,7 @@ export class AttributeRenderer {
         // 容器随旧块被思源替换/重建时，据此定位所属块以支持一帧内快速恢复
         container.dataset.blockId = context.blockId;
         container.replaceChildren(...this.createItems(items, context));
+        this.signatures.set(container, signature);
         // 容器始终位于 .protyle-attr 首位（原生徽标之前）；位置不对时归位
         if (container.parentElement !== attributeContainer || container.previousElementSibling !== null) {
             attributeContainer.insertBefore(container, attributeContainer.firstChild);
@@ -629,8 +629,8 @@ export class AttributeRenderer {
         } else if (item.type === "checkbox" && context.config.checkboxStyle === "icon" && typeof item.rawValue === "boolean") {
             // 图标样式：用思源原生勾选图标替代文字，文字保留在 aria-label 中
             value.appendChild(this.createCheckboxIcon(item.rawValue));
-        } else if (item.richText) {
-            this.renderRichTextValue(value, item.richText);
+        } else if (item.richText || item.richBlockDOM) {
+            this.renderRichTextValue(value, item);
         } else if (item.segments?.length) {
             this.renderSegments(value, item.segments, context.config.maxDisplayLength);
         } else {
@@ -665,10 +665,12 @@ export class AttributeRenderer {
      * 预览内的链接与块引用不可点击：容器统一拦下了 mousedown/click 以隔离思源正文
      * 编辑器（见 protectTransientContainer），chip 的点击语义是「打开编辑面板」。
      */
-    private renderRichTextValue(value: HTMLElement, richText: string): void {
+    private renderRichTextValue(value: HTMLElement, item: DisplayItem): void {
         value.classList.add(AV_RICH_TEXT_CLASS, "b3-typography");
         value.dataset.protyleLiteRender = "safe";
-        value.innerHTML = getAVRichTextPreviewHTML(richText);
+        value.innerHTML = item.richText ? getAVRichTextPreviewHTML(item.richText)
+            : getAVRichTextPreviewHTML(item.richBlockDOM || "", "blockDOM");
+        if (!value.hasChildNodes()) value.textContent = item.text;
         renderAVRichTextElements(value);
     }
 

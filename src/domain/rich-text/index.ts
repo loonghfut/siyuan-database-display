@@ -33,7 +33,7 @@ export {
     isAVRichTextExecutableCodeLanguage
 } from "./constants";
 export { configureAVRichTextLute, getAVRichTextLute } from "./lute";
-export { getAVRichTextPreviewHTML, renderAVRichTextElements } from "./preview";
+export { clearRichTextPreviewCache, getAVRichTextPreviewHTML, renderAVRichTextElements } from "./preview";
 export { cleanAVRichTextBlockDOMStructure, sanitizeAVRichTextBlockDOM } from "./sanitize";
 export {
     getAVRichTextBlockDOM,

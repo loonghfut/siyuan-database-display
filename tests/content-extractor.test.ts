@@ -52,6 +52,49 @@ function makeTable(avID: string, fields: Array<{ id: string; name: string; type:
 // ─────────────────────────── extractDisplayItems ───────────────────────────
 
 describe("extractDisplayItems", () => {
+    it("主键和关联条目保留 Kramdown、旧版内联预览和原始导航目标", () => {
+        const primary = { content: "标题", id: "doc", rich: { spec: 1, format: "kramdown", content: "**标题**" } };
+        const legacy = { id: "other", content: "关联", rich: { spec: 1, format: "inline-ast", content: "{}" },
+            richBlockDOM: '<div data-type="NodeParagraph">关联</div>' };
+        const table = makeTable("av", [
+            { id: "pk", name: "标题", type: "block", value: primary },
+            { id: "ref", name: "关联", type: "relation", value: {
+                blockIDs: ["row1", "row2"], contents: [{ block: legacy }, { block: primary, isDetached: true }]
+            } }
+        ]);
+        const items = extractDisplayItems([table], ["block", "relation"], makeConfig());
+        expect(items[0]).toMatchObject({ text: "标题", richText: "**标题**", navigation: { blockId: "doc" } });
+        expect(items[1]).toMatchObject({ richBlockDOM: legacy.richBlockDOM, navigation: { blockId: "other" } });
+        expect(items[1].richText).toBeUndefined();
+        expect(items[2].richText).toBe("**标题**");
+        expect(items[2].navigation).toBeUndefined();
+    });
+
+    it("纯图片字段保留编辑源，未知规格不会被解析成 Markdown", () => {
+        const rich = { spec: 1, format: "kramdown", content: "![](assets/image.png)" };
+        const table = makeTable("av", [
+            { id: "pic", name: "截图", type: "text", value: { content: "", rich } },
+            { id: "unknown", name: "备注", type: "text", value: { content: "文字", rich: { ...rich, spec: 2 } } }
+        ]);
+        const items = extractDisplayItems([table], ["text"], makeConfig());
+        expect(items[0]).toMatchObject({ richText: rich.content, rawValue: { content: "", rich } });
+        expect(items[1].text).toBe("文字");
+        expect(items[1].richText).toBeUndefined();
+    });
+
+    it("区分空数字与真实零值，忽略已清空的日期和结束时间", () => {
+        const table = makeTable("av", [
+            { id: "a", name: "空", type: "number", value: { content: 0, isNotEmpty: false } },
+            { id: "b", name: "零", type: "number", value: { content: 0, isNotEmpty: true } },
+            { id: "c", name: "空日期", type: "date", value: { content: 1700000000000, isNotEmpty: false } },
+            { id: "d", name: "日期", type: "date", value: { content: 1700000000000, content2: 0, hasEndDate: true, isNotEmpty2: false } }
+        ]);
+        const items = extractDisplayItems([table], ["number", "date"], makeConfig());
+        expect(items.map(item => item.keyID)).toEqual(["b", "d"]);
+        expect(items[0].text).toBe("0");
+        expect(items[1].text).not.toContain("~");
+    });
+
     describe("空值过滤", () => {
         it("空文本字段不渲染", () => {
             const table = makeTable("av1", [{ id: "k1", name: "备注", type: "text", value: { content: "" } }]);

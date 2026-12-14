@@ -47,10 +47,13 @@ export class AttributeViewRepository {
 
     async getKeys(blockId: string, force = false): Promise<AttributeViewTable[]> {
         if (!blockId) return [];
-        const tables = await this.getCached(`keys:${blockId}`, KEYS_TTL_MS, force,
-            () => this.post<AttributeViewTable[]>("getAttributeViewKeys", { id: blockId }));
-        this.indexBlockKeys(blockId, tables);
-        return tables;
+        return this.getCached(`keys:${blockId}`, KEYS_TTL_MS, force,
+            async () => {
+                // 插件只在自动渲染时读字段，让内核按自动刷新策略处理 HTTP 模板。
+                const tables = await this.post<(AttributeViewTable | null)[] | null>(
+                    "getAttributeViewKeys", { id: blockId, automaticRefresh: true });
+                return (tables ?? []).filter((table): table is AttributeViewTable => !!table);
+            }, tables => this.indexBlockKeys(blockId, tables));
     }
 
     /**
@@ -60,14 +63,14 @@ export class AttributeViewRepository {
     async getFields(avID: string): Promise<AttributeViewField[]> {
         if (!avID) return [];
         return this.getCached(`fields:${avID}`, KEYS_TTL_MS, false,
-            () => this.post<AttributeViewField[]>("getAttributeViewKeysByAvID", { avID }));
+            async () => (await this.post<AttributeViewField[] | null>("getAttributeViewKeysByAvID", { avID }) ?? []).filter(Boolean));
     }
 
     async getItemId(avID: string, blockID: string): Promise<string | undefined> {
         if (!avID || !blockID) return undefined;
         const result = await this.getCached(`item:${avID}:${blockID}`, 15000, false, async () => {
             const mapping = await this.post<Record<string, string>>("getAttributeViewItemIDsByBoundIDs", { avID, blockIDs: [blockID] });
-            return mapping[blockID];
+            return mapping?.[blockID];
         });
         return result || undefined;
     }
@@ -100,7 +103,8 @@ export class AttributeViewRepository {
      * 修改 select/mSelect 列的某个选项颜色（作用于整列，影响所有行）。
      * 颜色为思源调色板索引 1-14 或空字符串。
      */
-    async updateSelectOptionColor(avID: string, keyID: string, optionName: string, oldColor: string, newColor: string): Promise<void> {
+    async updateSelectOptionColor(avID: string, keyID: string, optionName: string, oldColor: string,
+                                  newColor: string, description = ""): Promise<void> {
         const response = await fetchSyncPost("/api/transactions", {
             reqId: Date.now(),
             session: Constants.SIYUAN_APPID,
@@ -115,7 +119,7 @@ export class AttributeViewRepository {
                         newName: optionName,
                         oldColor,
                         newColor,
-                        newDesc: ""
+                        newDesc: description
                     }
                 }]
             }]
@@ -173,6 +177,14 @@ export class AttributeViewRepository {
         });
     }
 
+    // 关闭或锁定笔记本时，行 ID 和关联字段可能跨块共享，不能只清理当前文档。
+    clear(): void {
+        this.invalidationEpoch++;
+        this.pending.clear();
+        this.cache.clear();
+        this.blocksByAttributeView.clear();
+    }
+
     invalidateBlock(blockId: string): void {
         this.invalidationEpoch++;
         this.dropPending(`keys:${blockId}`);
@@ -224,7 +236,8 @@ export class AttributeViewRepository {
         }
     }
 
-    private async getCached<T>(key: string, ttl: number, force: boolean, load: () => Promise<T>): Promise<T> {
+    private async getCached<T>(key: string, ttl: number, force: boolean, load: () => Promise<T>,
+                               onCached?: (value: T) => void): Promise<T> {
         const now = Date.now();
         const cached = this.cache.get(key) as CacheEntry<T> | undefined;
         if (!force && cached && cached.expiresAt > now) {
@@ -241,6 +254,7 @@ export class AttributeViewRepository {
                 this.pruneCache();
                 const timestamp = Date.now();
                 this.cache.set(key, { value, expiresAt: timestamp + ttl, accessedAt: timestamp });
+                onCached?.(value);
             }
             return value;
         }).finally(() => {

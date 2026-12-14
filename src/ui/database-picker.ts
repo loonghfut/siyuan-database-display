@@ -39,20 +39,47 @@ export interface DatabasePickerOptions {
     text: DatabasePickerText;
     search: (keyword: string) => Promise<AttributeViewSearchItem[]>;
     /**
-     * 不参与展示的数据库 avID。设置面板用它过滤掉已经添加过的数据库，
-     * 避免重复添加同一项。
+     * 排除已添加的数据库或视图，视图用 avID:viewID 标识。
      */
     exclude?: readonly string[];
+    includeViews?: boolean;
     onPick: (pick: DatabasePick) => void;
 }
 
-interface PickEntry {
-    avID: string;
-    name: string;
-    blockID?: string;
+interface PickEntry extends DatabasePick {
     hPath?: string;
-    viewID?: string;
-    isView?: boolean;
+    viewLayout?: string;
+    matched?: boolean;
+}
+
+const viewIcons = new Map([
+    ["table", "iconTable"], ["list", "iconList"], ["gallery", "iconGallery"],
+    ["kanban", "iconBoard"], ["calendar", "iconCalendar"], ["chart", "iconChartColumnIncreasing"]
+]);
+
+/** 跟随内核的匹配顺序。只有视图名命中时，回车应选中该视图而非它的父库。 */
+export function databaseSearchEntries(results: AttributeViewSearchItem[], keyword: string,
+                                      excluded: ReadonlySet<string>, includeViews = false) {
+    const entries: PickEntry[] = [];
+    for (const item of results) {
+        if (!item?.avID || excluded.has(item.avID)) continue;
+        const name = item.avName || item.avID;
+        entries.push({ avID: item.avID, name, blockID: item.blockID, hPath: item.hPath, matched: item.matched });
+        if (!includeViews) continue;
+        for (const child of item.children || []) {
+            if (!child?.viewID || excluded.has(`${item.avID}:${child.viewID}`)) continue;
+            entries.push({
+                avID: item.avID,
+                name: `${name} (${child.viewName || child.viewID})`,
+                blockID: child.blockID || item.blockID,
+                viewID: child.viewID,
+                viewLayout: child.viewLayout,
+                matched: child.matched
+            });
+        }
+    }
+    const focus = keyword.trim() ? entries.findIndex(entry => entry.matched) : 0;
+    return { entries, focus: Math.max(0, focus) };
 }
 
 function entryHTML(entry: PickEntry): string {
@@ -60,8 +87,8 @@ function entryHTML(entry: PickEntry): string {
         ? `<div class="b3-list-item__meta b3-list-item__showall">${escapeHtml(entry.hPath)}</div>`
         : "";
     const viewAttr = entry.viewID ? ` data-view-id="${escapeHtml(entry.viewID)}"` : "";
-    const indentStyle = entry.isView ? ' style="padding-left: 28px;"' : "";
-    const iconName = entry.isView ? "iconTable" : "iconDatabase";
+    const indentStyle = entry.viewID ? ' style="padding-left: 28px;"' : "";
+    const iconName = entry.viewID ? viewIcons.get(entry.viewLayout || "") || "iconTable" : "iconDatabase";
     return `<div class="b3-list-item b3-list-item--narrow" data-av-id="${escapeHtml(entry.avID)}" data-block-id="${escapeHtml(entry.blockID || "")}" data-name="${escapeHtml(entry.name)}"${viewAttr}${indentStyle}>
     <svg class="b3-list-item__graphic"><use xlink:href="#${iconName}"></use></svg>
     <div class="b3-list-item--two fn__flex-1">
@@ -125,10 +152,11 @@ export function openDatabasePicker(options: DatabasePickerOptions): void {
             const focusableItems = (): HTMLElement[] =>
                 [...listElement.querySelectorAll<HTMLElement>(".b3-list-item")];
 
-            const focusFirst = (): void => {
+            const focusItem = (index = 0): void => {
                 const items = focusableItems();
-                if (items.length === 0) return;
-                items[0].classList.add("b3-list-item--focus");
+                if (!items[index]) return;
+                items[index].classList.add("b3-list-item--focus");
+                items[index].scrollIntoView({ block: "nearest" });
             };
 
             const moveFocus = (delta: number): void => {
@@ -148,6 +176,8 @@ export function openDatabasePicker(options: DatabasePickerOptions): void {
             // 脱离文档，据此判定本次弹层已失效并注销监听。
             let resizeFrame = 0;
             const disposeResize = (): void => {
+                clearTimeout(searchTimer);
+                requestSequence++;
                 if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
                 resizeFrame = 0;
                 window.removeEventListener("resize", onResize);
@@ -176,14 +206,11 @@ export function openDatabasePicker(options: DatabasePickerOptions): void {
             activePickerCleanup = disposeResize;
 
             const renderPinned = (): void => {
-                const visible = options.pinned.filter(database => !excluded.has(database.avID));
+                const visible = options.pinned.filter(database => !excluded.has(database.avID) &&
+                    (!database.viewID || !excluded.has(`${database.avID}:${database.viewID}`)));
                 // 常用项被过滤空时只剩搜索入口，还有东西可点，不必提示为空
-                listElement.innerHTML = visible.map(database => entryHTML({
-                    avID: database.avID,
-                    name: database.name,
-                    blockID: database.blockID
-                })).join("") + searchAllHTML();
-                focusFirst();
+                listElement.innerHTML = visible.map(entryHTML).join("") + searchAllHTML();
+                focusItem();
             };
 
             const load = async (keyword: string): Promise<void> => {
@@ -192,36 +219,13 @@ export function openDatabasePicker(options: DatabasePickerOptions): void {
                 try {
                     const results = await options.search(keyword);
                     if (sequence !== requestSequence) return;
-                    const visible = results.filter(item => !excluded.has(item.avID));
-                    if (visible.length === 0) {
+                    const { entries, focus } = databaseSearchEntries(results, keyword, excluded, options.includeViews);
+                    if (!entries.length) {
                         listElement.innerHTML = emptyListHTML(results.length > 0);
                         return;
                     }
-                    const htmlParts: string[] = [];
-                    for (const item of visible) {
-                        htmlParts.push(entryHTML({
-                            avID: item.avID,
-                            name: item.avName || item.avID,
-                            blockID: item.blockID,
-                            hPath: item.hPath
-                        }));
-                        if (item.children?.length) {
-                            for (const child of item.children) {
-                                if (child.viewID) {
-                                    const viewName = child.viewName || child.viewID;
-                                    htmlParts.push(entryHTML({
-                                        avID: item.avID,
-                                        name: `${item.avName || item.avID} (${viewName})`,
-                                        blockID: item.blockID,
-                                        viewID: child.viewID,
-                                        isView: true
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                    listElement.innerHTML = htmlParts.join("");
-                    focusFirst();
+                    listElement.innerHTML = entries.map(entryHTML).join("");
+                    focusItem(focus);
                 } catch {
                     if (sequence !== requestSequence) return;
                     listElement.innerHTML = emptyHTML(options.text.searchFailed);
@@ -283,8 +287,10 @@ export function openDatabasePicker(options: DatabasePickerOptions): void {
             });
             inputElement.addEventListener("input", (event: Event) => {
                 event.stopPropagation();
-                if ((event as InputEvent).isComposing) return;
                 clearTimeout(searchTimer);
+                requestSequence++;
+                listElement.innerHTML = emptyHTML(options.text.loading);
+                if ((event as InputEvent).isComposing) return;
                 searchTimer = setTimeout(render, SEARCH_DEBOUNCE_MS);
             });
             inputElement.addEventListener("compositionend", render);

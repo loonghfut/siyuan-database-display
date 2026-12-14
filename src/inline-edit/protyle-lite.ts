@@ -87,9 +87,9 @@ function removeLoading(protyle: IProtyle): void {
     protyle.element.querySelectorAll(".wysiwygLoading").forEach(item => item.remove());
 }
 
-/** 去掉零宽空格后仍无可见字符即视为空，与原生 isEmptyContent 一致。 */
+/** 纯图片字段可能只含零宽空格。 */
 function isEmptyContent(element: HTMLElement): boolean {
-    return (element.textContent || "").replace(new RegExp(ZWSP, "g"), "").trim() === "";
+    return !element.querySelector("img") && (element.textContent || "").replace(new RegExp(ZWSP, "g"), "").trim() === "";
 }
 
 /** 取 App 实例：调用方未传时回落到主窗口 websocket 模型上的 app（layout/Model.ts:33）。 */

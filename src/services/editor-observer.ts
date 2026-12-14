@@ -28,6 +28,17 @@ function findLostContainerBlockIds(records: MutationRecord[]): Set<string> {
     for (const record of records) {
         if (record.type !== "childList") continue;
         record.removedNodes.forEach(visit);
+        const target = record.target;
+        if (!(target instanceof HTMLElement)) continue;
+        // 宿主也可能只清空展示节点的内容，或在另一次 DOM 更新中才挂回属性栏。
+        if (target.matches(DISPLAY_CONTAINER_SELECTOR) && target.dataset.blockId &&
+            record.removedNodes.length && !target.childElementCount) {
+            blockIds.add(target.dataset.blockId);
+        }
+        if (target.dataset.nodeId && target.matches(RELEVANT_NODE_SELECTOR) &&
+            [...record.addedNodes].some(node => node instanceof HTMLElement && node.classList.contains("protyle-attr"))) {
+            blockIds.add(target.dataset.nodeId);
+        }
     }
     return blockIds;
 }
@@ -127,7 +138,7 @@ export interface EditorObserverOptions {
     /** 容器随旧 DOM 消失后，用最近一次渲染的数据同步恢复到新块。 */
     restoreLostContainers(lostBlockIds: Set<string>, newBlockElements: Map<string, HTMLElement[]>): void;
     /** options.trusted 表示 blockIds 读自真实块元素的 data-node-id，刷新侧可对
-     * 其做 DOM 兜底定位（见 display-controller 的 collectRefreshParents）。 */
+     * 其做 DOM 兜底定位（见 getVisibleAttributeBlockParents）。 */
     scheduleRefresh(force?: boolean, blockIds?: ReadonlySet<string>, options?: { trusted?: boolean }): void;
     scheduleQuietRefresh(): void;
 }
@@ -146,6 +157,11 @@ export class EditorObserver {
     private customAvsValues = new WeakMap<HTMLElement, string | null>();
 
     constructor(private readonly options: EditorObserverOptions) {}
+
+    /** 内核已确认的标记作为基线，插件补写它时无需再取一次数据。 */
+    rememberBinding(parent: HTMLElement): void {
+        this.customAvsValues.set(parent, parent.getAttribute("custom-avs"));
+    }
 
     /** 重建全部观察（设置变更后调用）：先断开旧的，再按当前 DOM 重新挂载。 */
     rebuild(): void {
@@ -231,12 +247,18 @@ export class EditorObserver {
                     }
                 }
                 const target = record.target instanceof HTMLElement ? record.target : undefined;
-                const insideProtyle = Boolean(target?.closest(PROTYLE_SELECTOR));
+                const root = target?.closest<HTMLElement>(PROTYLE_SELECTOR);
+                // 思源可能先将页签挂入文档，随后才给已有元素添加 protyle 类。
+                // 此时没有新增根节点，需要由第一次内容变化补挂观察器。
+                if (root?.isConnected && !this.observedRoots.has(root)) {
+                    observeProtyle(root);
+                    requiresRefresh = true;
+                }
                 for (const node of record.addedNodes) {
                     if (!(node instanceof HTMLElement)) continue;
                     // Content observers handle changes inside an existing Protyle.
                     // The body observer only discovers new roots and top-level content.
-                    if (!insideProtyle) {
+                    if (!root) {
                         if (node.matches(PROTYLE_SELECTOR)) observeProtyle(node);
                         node.querySelectorAll<HTMLElement>(PROTYLE_SELECTOR).forEach(observeProtyle);
                         if (hasRelevantNode(node)) requiresRefresh = true;

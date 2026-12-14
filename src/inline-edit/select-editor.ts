@@ -59,6 +59,7 @@ const FILTER_DEBOUNCE_MS = 120;
 
 interface EditableOption {
     name: string;
+    desc?: string;
     /** name 的小写副本，供过滤复用，避免每次按键重复 toLowerCase()。 */
     lower: string;
     color: string;
@@ -88,17 +89,18 @@ export async function openSelectEditor(options: SelectEditorOptions): Promise<vo
     const token = ++openToken;
     // 自定义色与隐藏内置色需要先载入，否则调色板条目和新建选项的颜色都会取错
     await loadAVPalette().catch(() => undefined);
-    if (token !== openToken) return;
+    if (token !== openToken || !options.element.isConnected) return;
 
     const { element, avID, keyID, keyName, multi } = options;
 
     const allOptions: EditableOption[] = [];
     const seen = new Set<string>();
     (options.columnOptions || []).forEach(item => {
+        if (!item) return;
         const name = optionName(item);
         if (!name || seen.has(name)) return;
         seen.add(name);
-        allOptions.push(toEditableOption(name, String(item.color || ""), item.resolvedColor, false));
+        allOptions.push({ ...toEditableOption(name, String(item.color || ""), item.resolvedColor, false), desc: item.desc });
     });
 
     const selected = new Set<string>(
@@ -260,7 +262,7 @@ export async function openSelectEditor(options: SelectEditorOptions): Promise<vo
                 void (async () => {
                     try {
                         await attributeViewRepository.updateSelectOptionColor(
-                            avID, keyID, option.name, option.color, newColor);
+                            avID, keyID, option.name, option.color, newColor, option.desc);
                         option.color = newColor;
                         option.resolvedColor = getAVResolvedColor(newColor);
                         renderOptions();
@@ -327,6 +329,7 @@ export async function openSelectEditor(options: SelectEditorOptions): Promise<vo
                     swatch => editColor(option, swatch))
                 : createDropdownOption(option.name, option.name, isSelected, colorRef(option),
                     swatch => editColor(option, swatch));
+            if (option.desc) row.title = option.desc;
             row.addEventListener("click", event => {
                 event.preventDefault();
                 event.stopPropagation();

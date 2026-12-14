@@ -122,6 +122,13 @@ interface RelationEntry {
     text: string;
     target?: DisplayNavigationTarget;
     icon?: string;
+    block?: BlockReference;
+}
+
+function primaryPreview(block?: BlockReference): Pick<DisplayItem, "richText" | "richBlockDOM"> {
+    const source = getAVTextSource(block);
+    if (source.kind === "rich" && source.content) return { richText: source.content };
+    return block?.richBlockDOM ? { richBlockDOM: block.richBlockDOM } : {};
 }
 
 function relationEntries(relation: RelationValue): RelationEntry[] {
@@ -136,6 +143,7 @@ function relationEntries(relation: RelationValue): RelationEntry[] {
         if (!text) return undefined;
         return {
             text,
+            block: content?.block,
             icon: content?.block?.icon,
             target: !content?.isDetached && blockID ? { kind: "block", blockId: blockID } : undefined
         };
@@ -186,6 +194,7 @@ function rollupSources(value: AttributeViewValue, config: DisplayConfig): Displa
 function expandRollupSources(value: AttributeViewValue, config: DisplayConfig, depth: number): DisplaySource[] {
     if (depth > MAX_ROLLUP_DEPTH) return [];
     return (value.rollup?.contents || []).flatMap(source => {
+        if (!source) return [];
         const type = normalizeFieldType(source.type);
         if (!type) return [];
         return sourceItems(source, type, config, depth);
@@ -202,7 +211,7 @@ function sourceItems(value: AttributeViewValue, type: FieldType, config: Display
         return text ? [{ text, type, target: blockTarget(value.block, value.isDetached) }] : [];
     }
     if (type === "mAsset") {
-        return (value.mAsset || []).map(asset => ({
+        return (value.mAsset || []).filter(Boolean).map(asset => ({
             text: asset.name || asset.content || "",
             type,
             target: assetTarget(asset)
@@ -220,7 +229,7 @@ function sourceItems(value: AttributeViewValue, type: FieldType, config: Display
 }
 
 function rawValue(value: AttributeViewValue, type: FieldType): unknown {
-    if (type === "mSelect") return value.mSelect?.map(item => item.content).filter(Boolean) || [];
+    if (type === "mSelect") return value.mSelect?.map(item => item?.content).filter(Boolean) || [];
     if (type === "checkbox") return Boolean(value.checkbox?.checked);
     if (type === "date") return value.date ? { ...value.date } : null;
     // text 返回整个值对象而不是纯字符串：富文本字段的编辑面板需要 rich 源，
@@ -237,18 +246,30 @@ function rawValue(value: AttributeViewValue, type: FieldType): unknown {
 
 function texts(value: AttributeViewValue, type: FieldType, config: DisplayConfig): string[] {
     switch (type) {
-        case "mSelect": return value.mSelect?.map(item => item.content || "").filter(Boolean) || [];
-        case "number": return value.number?.content !== undefined ? [String(value.number.content)] : [];
+        case "mSelect": return value.mSelect?.map(item => item?.content || "").filter(Boolean) || [];
+        case "number": return value.number?.content !== undefined && value.number.isNotEmpty !== false
+            ? [String(value.number.content)] : [];
         case "date": {
-            if (value.date?.content === undefined) return [];
+            if (value.date?.content === undefined || value.date.isNotEmpty === false) return [];
             const start = formatDate(value.date.content, config.dateFormat, config.includeTime, value.date.isNotTime);
-            const end = value.date.hasEndDate && value.date.content2 !== undefined ? formatDate(value.date.content2, config.dateFormat, config.includeTime, value.date.isNotTime) : "";
+            const end = value.date.hasEndDate && value.date.isNotEmpty2 !== false && value.date.content2 !== undefined
+                ? formatDate(value.date.content2, config.dateFormat, config.includeTime, value.date.isNotTime) : "";
             return [end ? `${start} ~ ${end}` : start].filter(Boolean);
         }
-        case "text": return value.text?.content ? [value.text.content] : [];
+        case "text": {
+            if (value.text?.content) return [value.text.content];
+            // 纯图片没有纯文本投影，仍需保留富文本源供展示和编辑。
+            const source = getAVTextSource(value.text);
+            return source.kind === "rich" && source.content.trim() ? [t("common.richContent")] : [];
+        }
         case "template": return typeof value.template?.content === "string" && value.template.content ? [value.template.content] : [];
-        case "mAsset": return value.mAsset?.map(item => item.name || item.content || "").filter(Boolean) || [];
-        case "block": return value.block?.content || value.block?.id ? [value.block.content || value.block.id || ""] : [];
+        case "mAsset": return value.mAsset?.map(item => item?.name || item?.content || "").filter(Boolean) || [];
+        case "block": {
+            if (value.block?.content) return [value.block.content];
+            const preview = primaryPreview(value.block);
+            if (preview.richText || preview.richBlockDOM) return [t("common.richContent")];
+            return value.block?.id ? [value.block.id] : [];
+        }
         case "rollup": {
             const content = rollupSources(value, config).map(source => source.text).filter(Boolean).join(", ");
             return content ? [content] : [];
@@ -271,7 +292,8 @@ function matches(value: AttributeViewValue, type: FieldType): boolean {
     if (type === "template") return typeof value.template?.content === "string";
     if (type === "mSelect") return Boolean(value.mSelect?.length);
     if (type === "mAsset") return Boolean(value.mAsset?.length);
-    if (type === "block") return Boolean(value.block?.content || value.block?.id);
+    if (type === "block") return Boolean(value.block);
+    if (type === "text") return Boolean(value.text);
     if (type === "rollup") return Boolean(value.rollup?.contents?.length);
     if (type === "lineNumber") return false;
     if (type === "location") {
@@ -330,8 +352,11 @@ function createDisplayItem(
         selectOptions: key.options,
         relation: key.relation
     };
-    if (type === "block") item.navigation = blockTarget(value.block, value.isDetached);
-    if (type === "block") item.icon = value.block?.icon;
+    if (type === "block") {
+        item.navigation = blockTarget(value.block, value.isDetached);
+        item.icon = value.block?.icon;
+        Object.assign(item, primaryPreview(value.block));
+    }
     // 位置字段一律给地图入口：没有坐标时也能点开地图选点（可视化补录）
     if (type === "location") {
         item.navigation = locationTarget(value.location);
@@ -360,8 +385,9 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
         // 隐藏/强制显示按数据库解析：一个块可能同时属于多个数据库，各表各取一套规则
         const rules = resolveFieldRules(config.globalFieldRules, config.databaseFieldRules, table.avID);
         for (const keyValue of table.keyValues || []) {
-            const key = keyValue.key;
+            const key = keyValue?.key;
             if (!key || rules.hidden.has(key.name)) continue;
+            const values = (keyValue.values || []).filter(Boolean);
 
             if (isSelectKey(key.type)) {
                 if (!showTypes.has("mSelect")) continue;
@@ -371,12 +397,13 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
                 // 选项按名建索引，避免每个选中项都线性扫描一遍选项表；
                 // 惰性创建，字段没有选中值时不必为它建表
                 let optionsByName: Map<string, SelectOption> | undefined;
-                for (const value of keyValue.values || []) {
+                for (const value of values) {
                     for (const item of value.mSelect || []) {
+                        if (!item) continue;
                         const name = String(item.content || "");
                         if (!name) continue;
                         if (!optionsByName) {
-                            optionsByName = new Map((key.options || [])
+                            optionsByName = new Map((key.options || []).filter(Boolean)
                                 .map(option => [String(option.name || option.content || ""), option]));
                         }
                         const option = optionsByName.get(name);
@@ -407,7 +434,7 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
             }
 
             if (key.type === "relation") {
-                const relation = mergeRelations(keyValue.values || []);
+                const relation = mergeRelations(values);
                 const entries = relationEntries(relation);
                 if (showTypes.has("relation") && entries.length > 0) {
                     entries.forEach(entry => {
@@ -421,6 +448,7 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
                             rawValue: relation,
                             relation: key.relation,
                             navigation: entry.target,
+                            ...primaryPreview(entry.block),
                             icon: entry.icon
                         });
                     });
@@ -442,8 +470,8 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
             if (key.type === "mAsset") {
                 let shown = false;
                 if (showTypes.has("mAsset")) {
-                    for (const value of keyValue.values || []) {
-                        const allAssets = value.mAsset ? [...value.mAsset] : [];
+                    for (const value of values) {
+                        const allAssets = (value.mAsset || []).filter(Boolean);
                         for (const asset of allAssets) {
                             const text = asset.name || asset.content || "";
                             if (!text) continue;
@@ -487,7 +515,7 @@ export function extractDisplayItems(tables: AttributeViewTable[], types: FieldTy
             }
 
             let shown = false;
-            for (const value of keyValue.values || []) {
+            for (const value of values) {
                 const type = valueTypeOf(value, key, showTypes);
                 if (!type || !matches(value, type)) continue;
                 for (const text of texts(value, type, config)) {

@@ -10,20 +10,20 @@ export const AV_RICH_TEXT_FORMAT = "kramdown";
 /** 预览 HTML 允许保留的标签，其余由 DOMPurify 剥离。 */
 export const AV_RICH_TEXT_PREVIEW_ALLOWED_TAGS = [
     "a", "blockquote", "br", "code", "div", "em", "h1", "h2", "h3", "h4", "h5", "h6", "input", "kbd",
-    "li", "mark", "ol", "p", "pre", "s", "span", "strong", "sub", "sup", "u", "ul"
+    "img", "li", "mark", "ol", "p", "pre", "s", "span", "strong", "sub", "sup", "u", "ul"
 ];
 
 /** 预览 HTML 允许保留的属性。 */
 export const AV_RICH_TEXT_PREVIEW_ALLOWED_ATTRIBUTES = [
     "checked", "class", "data-content", "data-href", "data-id", "data-language", "data-subtype", "data-type",
-    "disabled", "href", "style", "title", "type"
+    "alt", "disabled", "href", "src", "start", "style", "title", "type"
 ];
 
 /** 只保留纯文本的标签：BlockDOM2HTML 用 sup 输出备注内容，避免备注伪造可交互标记。 */
 export const AV_RICH_TEXT_PREVIEW_TEXT_ONLY_TAGS = ["sup"];
 
 /** 编辑器 BlockDOM 中允许存在的标签，其余降级为纯文本。 */
-export const AV_RICH_TEXT_EDITOR_ALLOWED_TAGS = ["br", "div", "span", "svg", "use", "wbr"];
+export const AV_RICH_TEXT_EDITOR_ALLOWED_TAGS = ["br", "div", "img", "span", "svg", "use", "wbr"];
 const AV_RICH_TEXT_EDITOR_ALLOWED_TAG_SET = new Set(AV_RICH_TEXT_EDITOR_ALLOWED_TAGS);
 
 export function isAVRichTextEditorAllowedTag(tagName: string): boolean {

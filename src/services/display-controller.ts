@@ -1,8 +1,9 @@
 import { DisplayConfig } from "@/config/display-config";
 import type { App } from "siyuan";
-import { getCurrentDocumentId, getVisibleAttributeBlockParents, resolveDocumentId } from "@/data/block-context";
+import { getCurrentDocumentId, getVisibleAttributeBlockParents } from "@/data/block-context";
 import { attributeViewRepository, AttributeViewRepository } from "@/data/attribute-view-repository";
 import { extractDisplayItems } from "@/domain/content-extractor";
+import { clearRichTextPreviewCache } from "@/domain/rich-text";
 import { reconcileBlockDatabaseBinding } from "@/domain/block-av-badge";
 import { closeInlineEdit, enableInlineEdit } from "@/inline-edit";
 import { toErrorMessage } from "@/libs/error-utils";
@@ -11,7 +12,7 @@ import { openAmapLink } from "@/libs/map-links";
 import { AttributeViewTable, DisplayItem, DisplayNavigationTarget, isInlineEditableField } from "@/core/types";
 import { AttributeRenderer, RenderContext } from "@/ui/attribute-renderer";
 import { ContentPopover } from "@/ui/content-popover";
-import { showLocationMap } from "@/ui/location-map";
+import { closeLocationMaps, showLocationMap } from "@/ui/location-map";
 import { openChipMenu } from "@/ui/chip-menu";
 import { t } from "@/i18n";
 import { PRO_FEATURE_KEYS, ProFeature, requiredFeaturesForField } from "@/licensing";
@@ -21,8 +22,7 @@ import { DISPLAY_CONTAINER_SELECTOR, EditorObserver, findInvalidDisplayContainer
 
 // 刷新请求的去抖窗口（毫秒）
 const REFRESH_DEBOUNCE_MS = 20;
-// 思源编辑块内容时会替换整个块 DOM，注入的属性容器随旧块一起消失。
-// 立即恢复会造成"消失-恢复"闪烁，延迟到编辑静默后再恢复。
+// 先用最近的属性恢复显示，等连续编辑结束后再统一核对。
 const QUIET_REFRESH_DELAY = 300;
 
 export interface DisplayControllerOptions {
@@ -50,6 +50,8 @@ export class DisplayController {
     // ws 信号里的 id 混有行/单元格等非块 ID（现在靠可见块过滤丢弃），不能走
     // DOM 兜底查找，因此两类来源分开登记。
     private readonly pendingTrustedBlockIds = new Set<string>();
+    // 编辑中同 ID 的替换块可能暂时没有 custom-avs，保留到静默刷新再按 ID 核对。
+    private readonly pendingRecoveryIds = new Set<string>();
     private disposed = false;
 
     constructor(private readonly options: DisplayControllerOptions) {
@@ -72,18 +74,16 @@ export class DisplayController {
     }
 
     async switchDocument(detail: unknown): Promise<void> {
-        const blockId = getCurrentDocumentId(detail);
-        if (!blockId) return;
         const version = ++this.switchVersion;
         let documentId: string;
         try {
-            documentId = await resolveDocumentId(blockId);
+            documentId = await getCurrentDocumentId(detail);
         } catch (error) {
             // fetchSyncPost 在内核不可达时会 reject；保留旧文档 ID，避免未处理 rejection
             console.warn("[DatabaseDisplay] Failed to resolve document id", error);
             return;
         }
-        if (this.disposed || version !== this.switchVersion) return;
+        if (!documentId || this.disposed || version !== this.switchVersion) return;
         this.documentId = documentId;
         this.scheduleRefresh(true);
     }
@@ -99,21 +99,23 @@ export class DisplayController {
         this.clearInvalidDisplayContainers(document.querySelectorAll<HTMLElement>(DISPLAY_CONTAINER_SELECTOR));
         const version = this.scheduler.beginCycle();
         const documentId = this.documentId;
-        const allBlockParents = getVisibleAttributeBlockParents();
         const isFullRefresh = targetBlockIds === undefined;
-        if (isFullRefresh) {
-            // 可见属性视图 → 块映射随全量刷新重建，用于过滤无关 websocket 事务；
-            // 内存渲染状态同样重建，避免在长会话中累积。
-            this.visibleBlockIdsByAttributeViewId.clear();
-            this.lastRenderState.clear();
-        }
-        // 受信块 ID 与目标块一起收集：绑定的 DOM 标记可能刚被内核的过期属性补发
-        // 回滚（见 collectRefreshParents），不能用"当前可见绑定块"过滤掉它们。
+        // 绑定标记可能被编辑事务回滚，已知的块按 ID 定位，避免漏掉缺少标记的分屏副本。
         const trustedBlockIds = this.takeTrustedBlockIds();
-        const blockParents = collectRefreshParents(allBlockParents, targetBlockIds, trustedBlockIds);
+        if (isFullRefresh) {
+            this.pendingRecoveryIds.forEach(id => trustedBlockIds.add(id));
+            this.pendingRecoveryIds.clear();
+        }
+        const blockParents = getVisibleAttributeBlockParents(targetBlockIds, trustedBlockIds);
         const refreshDocument = isFullRefresh || targetBlockIds!.has(documentId);
         const refreshedBlockIds = new Set(blockParents.keys());
         if (refreshDocument) refreshedBlockIds.add(documentId);
+        if (isFullRefresh) {
+            // 请求返回前仍可能发生下一次编辑，保留可见块的上一帧数据。
+            for (const blockId of this.lastRenderState.keys()) {
+                if (!refreshedBlockIds.has(blockId)) this.forgetBlockRenderState(blockId);
+            }
+        }
         let config: DisplayConfig;
         let enabledFeatures: ReadonlySet<ProFeature>;
         try {
@@ -130,6 +132,13 @@ export class DisplayController {
         }
         if (force) {
             refreshedBlockIds.forEach(blockId => this.repository.invalidateBlock(blockId));
+        } else {
+            // 标记消失也可能是真正解绑。缺少标记时必须向内核确认，禁止用旧缓存补写。
+            for (const id of trustedBlockIds) {
+                if (blockParents.get(id)?.some(parent => !parent.getAttribute("custom-avs"))) {
+                    this.repository.invalidateBlock(id);
+                }
+            }
         }
         await Promise.all([
             refreshDocument ? this.renderDocument(documentId, version, config, enabledFeatures) : Promise.resolve(),
@@ -171,15 +180,39 @@ export class DisplayController {
         this.scheduleRefresh(true, affectedBlockIds);
     }
 
+    /** 思源锁定加密笔记本时也会发出 closeBox，旧请求不能再恢复锁定前的内容。 */
+    handleNotebookClosed(notebookId?: string): void {
+        if (this.disposed) return;
+        this.scheduler.beginCycle();
+        this.pendingTrustedBlockIds.clear();
+        this.clearDisplayState(notebookId);
+        this.scheduleRefresh(true);
+    }
+
+    private clearDisplayState(notebookId?: string): void {
+        this.pendingRecoveryIds.clear();
+        this.repository.clear();
+        clearRichTextPreviewCache();
+        this.visibleBlockIdsByAttributeViewId.clear();
+        this.lastRenderState.clear();
+        closeInlineEdit(notebookId);
+        closeLocationMaps(notebookId);
+        this.popover.dispose();
+        for (const container of document.querySelectorAll<HTMLElement>(DISPLAY_CONTAINER_SELECTOR)) {
+            const owner = container.closest<HTMLElement>("[data-notebook-id]")?.dataset.notebookId;
+            if (notebookId && owner && owner !== notebookId) continue;
+            const parent = container.parentElement?.parentElement;
+            if (parent && container.parentElement?.classList.contains("protyle-attr")) this.renderer.clear(parent);
+            else container.remove();
+        }
+    }
+
     dispose(): void {
         this.disposed = true;
         this.pendingTrustedBlockIds.clear();
         this.scheduler.dispose();
         this.editorObserver.dispose();
-        this.visibleBlockIdsByAttributeViewId.clear();
-        this.lastRenderState.clear();
-        closeInlineEdit();
-        this.popover.dispose();
+        this.clearDisplayState();
         this.renderer.dispose();
     }
 
@@ -197,26 +230,42 @@ export class DisplayController {
     }
 
     private async render(blockId: string, parents: HTMLElement[], scope: "document" | "block", version: number, config: DisplayConfig, enabledFeatures: ReadonlySet<ProFeature>): Promise<void> {
-        if (!blockId || parents.length === 0) return;
+        if (!blockId || parents.length === 0 || !this.scheduler.isCurrent(version)) return;
         try {
+            const bindings = parents.map(parent => parent.getAttribute("custom-avs"));
             const tables = await this.repository.getKeys(blockId);
             if (!this.scheduler.isCurrent(version)) return;
+            // 缺标记的块还没有展示容器，再次被替换不会触发容器丢失通知。
+            if (scope === "block" && parents.some((parent, index) => !bindings[index] && !parent.isConnected)) {
+                this.pendingRecoveryIds.add(blockId);
+                this.scheduler.scheduleQuiet();
+            }
+            // 请求期间可能已换块或解绑，交给对应的 DOM 变更刷新，避免旧响应补回旧绑定。
+            const liveParents = parents.filter((parent, index) => parent.isConnected &&
+                parent.dataset.nodeId === blockId && parent.getAttribute("custom-avs") === bindings[index]);
+            if (!liveParents.length) return;
+            if (scope === "block" && !tables.length) {
+                liveParents.forEach(parent => this.renderer.clear(parent));
+                this.forgetBlockRenderState(blockId);
+                return;
+            }
             this.reindexBlockAttributeViews(blockId, tables);
             // 按内核数据对账绑定标记：内核更新块 200ms 后的过期属性补发会把
             // custom-avs/角标回滚到绑定前，块一旦在 DOM 上丢失 custom-avs 就会被
             // 后续刷新（按可见绑定块过滤）永久排除，必须在这里补回。
             // 文档标题会被对账函数跳过（标题角标由思源标题组件单独维护）。
             reconcileBlockDatabaseBinding(
-                parents,
+                liveParents,
                 tables.filter(table => table.avID).map(table => ({ avID: table.avID, name: table.avName }))
             );
+            liveParents.forEach(parent => this.editorObserver.rememberBinding(parent));
             const fields = scope === "document" ? config.documentFields : config.blockFields;
             const visibleFields = fields.filter(type =>
                 requiredFeaturesForField(type).every(feature => enabledFeatures.has(feature))
             );
             const items = extractDisplayItems(tables, visibleFields, config, blockId);
             const canInlineEdit = enabledFeatures.has("inline-edit");
-            parents.forEach(parent => this.renderer.render(parent, items, this.createRenderContext(blockId, config, canInlineEdit)));
+            liveParents.forEach(parent => this.renderer.render(parent, items, this.createRenderContext(blockId, config, canInlineEdit)));
             // 保存最近一次渲染结果：块被思源替换时，同一帧内用它快速恢复显示
             this.lastRenderState.set(blockId, { items, config, canInlineEdit });
         } catch (error) {
@@ -244,29 +293,23 @@ export class DisplayController {
      * 避免"消失-恢复"闪烁。仅在 observer 微任务回调中调用（此时思源的回放已完成、
      * 新块已就位），不发起任何网络请求，也不做整篇文档查询。
      *
-     * 恢复前必须重新校验宿主仍满足容器的所有权条件：文档标题或其普通块仍拥有
-     * custom-avs。若宿主已失去数据库绑定（例如用户从数据库属性面板解除绑定，
-     * 思源重建 .protyle-attr 导致容器消失），则该消失是目标后像而非意外丢失，
-     * 应丢弃旧缓存而非恢复，否则会触发"恢复→判定无效→删除→再次恢复"的死循环。
+     * 只向文档标题或仍有 custom-avs 的普通块同步恢复。缺标记的替换块先记住 ID，
+     * 等输入静默后再核对绑定，避免把真正解绑的属性重新显示出来。
      */
     private restoreLostContainers(lostBlockIds: Set<string>, newBlockElements: Map<string, HTMLElement[]>): void {
         for (const blockId of lostBlockIds) {
             const state = this.lastRenderState.get(blockId);
-            const parents = newBlockElements.get(blockId);
-            if (!state || !parents?.length) continue;
-
-            const validParents = parents.filter(parent =>
-                parent.classList.contains("protyle-title") ||
-                parent.hasAttribute("custom-avs")
-            );
-
-            if (validParents.length === 0) {
-                this.forgetBlockRenderState(blockId);
-                continue;
-            }
-
+            if (!state?.items.length) continue;
+            const parents = (newBlockElements.get(blockId) || []).filter(parent => parent.isConnected);
+            if (!parents.length && blockId !== this.documentId) this.pendingRecoveryIds.add(blockId);
             const context = this.createRenderContext(blockId, state.config, state.canInlineEdit);
-            validParents.forEach(parent => this.renderer.render(parent, state.items, context));
+            for (const parent of parents) {
+                if (parent.classList.contains("protyle-title") || parent.getAttribute("custom-avs")) {
+                    this.renderer.render(parent, state.items, context);
+                } else {
+                    this.pendingRecoveryIds.add(blockId);
+                }
+            }
         }
     }
 
@@ -305,8 +348,9 @@ export class DisplayController {
         }
     }
 
-    /** 块确认不再绑定任何属性视图时清理其渲染状态（restoreLostContainers 校验失败时调用）。 */
+    /** 块不再可见或内核确认已解绑时清理渲染状态。 */
     private forgetBlockRenderState(blockId: string): void {
+        this.pendingRecoveryIds.delete(blockId);
         this.lastRenderState.delete(blockId);
         for (const [attributeViewId, blockIds] of this.visibleBlockIdsByAttributeViewId) {
             if (!blockIds.delete(blockId)) continue;
@@ -346,6 +390,7 @@ export class DisplayController {
         const config = this.options.getConfig();
         const hasCoordinates = typeof target.latitude === "number" && typeof target.longitude === "number";
         showLocationMap({
+            notebookId: element.closest<HTMLElement>("[data-notebook-id]")?.dataset.notebookId,
             latitude: hasCoordinates ? target.latitude : undefined,
             longitude: hasCoordinates ? target.longitude : undefined,
             name: target.name,
@@ -414,7 +459,7 @@ export class DisplayController {
                 notify(t("common.missingRowId"), 3000, "error");
                 return;
             }
-            if (!this.canEditItem(item, allowReadOnlyField)) return;
+            if (!element.isConnected || !this.canEditItem(item, allowReadOnlyField)) return;
             enableInlineEdit({
                 element,
                 avID: item.avID,
@@ -475,31 +520,4 @@ export class DisplayController {
         this.pendingTrustedBlockIds.clear();
         return trusted;
     }
-}
-
-/**
- * 收集本轮刷新要渲染的块元素。常规目标按"当前可见绑定块"过滤——ws 信号里的
- * id 混有行/单元格等非块 ID，这一步同时充当相关性过滤，多余 ID 自然丢弃。
- *
- * 受信块 ID 例外：它们一定来自真实块元素（观察器读的 data-node-id、插件添加
- * 动作的目标块），且其 custom-avs 可能刚被内核的过期属性补发回滚——按可见
- * 绑定块过滤会把唯一需要恢复的块排除掉。对这些 ID 用 data-node-id 直接定位，
- * 渲染时再按内核数据补写绑定标记（render 里的对账）。
- */
-function collectRefreshParents(
-    allBlockParents: Map<string, HTMLElement[]>,
-    targetBlockIds: ReadonlySet<string> | undefined,
-    trustedBlockIds: ReadonlySet<string>
-): Map<string, HTMLElement[]> {
-    const parents = new Map<string, HTMLElement[]>();
-    for (const [blockId, known] of allBlockParents) {
-        if (targetBlockIds !== undefined && !targetBlockIds.has(blockId)) continue;
-        parents.set(blockId, known);
-    }
-    for (const blockId of trustedBlockIds) {
-        if (parents.has(blockId)) continue;
-        const elements = [...document.querySelectorAll<HTMLElement>(`[data-node-id="${CSS.escape(blockId)}"]`)];
-        if (elements.length > 0) parents.set(blockId, elements);
-    }
-    return parents;
 }

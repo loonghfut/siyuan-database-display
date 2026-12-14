@@ -31,6 +31,7 @@ const DEFAULT_ZOOM = 4;
 const FOCUS_ZOOM = 15;
 
 interface LocationMapOptions {
+    notebookId?: string;
     /** 初始坐标（WGS84）；缺省表示该位置尚未选点，需在地图上点选 */
     latitude?: number;
     longitude?: number;
@@ -76,6 +77,14 @@ function createSpinner(): HTMLElement {
     spinner.className = "db-location-map__spinner";
     spinner.append(iconElement("iconRefresh"));
     return spinner;
+}
+
+const openMaps = new Map<Dialog, string | undefined>();
+
+export function closeLocationMaps(notebookId?: string): void {
+    for (const [dialog, owner] of openMaps) {
+        if (!notebookId || !owner || owner === notebookId) dialog.destroy();
+    }
 }
 
 export function showLocationMap(options: LocationMapOptions): void {
@@ -230,12 +239,14 @@ export function showLocationMap(options: LocationMapOptions): void {
         content: "",
         width: options.editable ? "min(680px, 92vw)" : "min(520px, 92vw)",
         destroyCallback: () => {
+            openMaps.delete(dialog);
             disposed = true;
             window.clearTimeout(regeoTimer);
             map?.remove();
             if (!saved) options.onCancel?.();
         }
     });
+    openMaps.set(dialog, options.notebookId);
 
     // 思源 3.8.x 起内容容器为 b3-dialog__body，旧版为 b3-dialog__content，两者都兜住
     const root = dialog.element.querySelector(".b3-dialog__body") as HTMLElement

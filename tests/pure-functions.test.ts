@@ -1,5 +1,18 @@
 import { describe, it, expect } from "vitest";
 import { convertToAVValue } from "@/inline-edit/input-fields";
+import { getCurrentDocumentId } from "@/data/block-context";
+
+describe("switch-protyle", () => {
+    it("聚焦子块时直接采用思源提供的根文档 ID", async () => {
+        const detail = { protyle: { block: { id: "child", rootID: "root" } } };
+        expect(await getCurrentDocumentId(detail)).toBe("root");
+    });
+
+    it("兼容仅提供块 ID 的旧编辑器和空事件", async () => {
+        expect(await getCurrentDocumentId({ protyle: { block: { id: "doc" } } })).toBe("doc");
+        expect(await getCurrentDocumentId(null)).toBe("");
+    });
+});
 
 describe("convertToAVValue", () => {
     it("handles date values correctly", () => {
